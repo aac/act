@@ -412,9 +412,10 @@ const indexFormatVersion = 2
 // build key described on buildKey.
 const opsBuildKeyRow = "ops_build_key"
 
-// redactKeyRow is the index_state key under which Rebuild records
-// fold.Signatures.RedactKey: which `redact` record ops the tree held when
-// this file was built. See EnsureCurrent.
+// redactKeyRow is the index_state key under which EnsureCurrent's
+// scrub-and-rebuild records fold.Signatures.RedactKey: which `redact` record
+// ops the tree held when this file was created. Nothing else writes it (see
+// Rebuild).
 const redactKeyRow = "redact_key"
 
 // buildKey is what gets compared to decide whether the rows in index.db can
@@ -451,7 +452,7 @@ func (i *Index) readBuildKey() string {
 	return v
 }
 
-// readRedactKey returns the redact key stored by the last Rebuild, or "" when
+// readRedactKey returns the redact key stored by the last scrub, or "" when
 // there is none: no redaction had landed, the index predates the row, or the
 // database is fresh. Absent and "" mean the same thing, so a tracker that has
 // never been redacted never scrubs.
@@ -577,7 +578,9 @@ func (i *Index) EnsureCurrent(rootOps string) (rebuilt bool, err error) {
 		if err := i.scrubAndReopen(); err != nil {
 			return false, err
 		}
-		if err := i.Rebuild(rootOps); err != nil {
+		// The one call that may advance redact_key: the file was just
+		// created, so there are no freed pages from before the redaction.
+		if err := i.rebuild(rootOps, true); err != nil {
 			return false, err
 		}
 		return true, nil
@@ -616,12 +619,18 @@ func (i *Index) EnsureCurrent(rootOps string) (rebuilt bool, err error) {
 
 // Rebuild drops every row from the index and re-populates it from a fresh
 // fold of rootOps, and records the signatures the reuse checks in
-// EnsureCurrent compare against — the whole-tree build key, the redact key,
-// and the per-issue key for every issue directory.
+// EnsureCurrent compare against — the whole-tree build key and the per-issue
+// key for every issue directory.
 //
-// Rebuild rewrites rows inside the existing file; it does not scrub. Freed
-// pages are removed only by EnsureCurrent's redact-key check or by calling
-// ScrubDerived first.
+// Rebuild never advances the redact key. It rewrites rows inside the
+// existing file without scrubbing it, and SQLite does not zero what it
+// frees, so a file rebuilt in place after a redaction may still hold the
+// removed text. Recording the tree's redact key here would mark that file
+// as clean and switch off the scrub in EnsureCurrent — failing open. So
+// Rebuild keeps whatever redact_key the file already had, and only
+// EnsureCurrent's scrub-and-reopen path, which builds into a newly created
+// file, writes it. A redaction that Rebuild runs across is therefore still
+// scrubbed by the next EnsureCurrent.
 //
 // The rebuild runs in a single transaction. On any error the transaction is
 // rolled back and the database is left untouched — including the signatures,
@@ -632,6 +641,13 @@ func (i *Index) EnsureCurrent(rootOps string) (rebuilt bool, err error) {
 // fix-index paths, which exist precisely to check the index against a fresh
 // fold) call this directly; everything else should call EnsureCurrent.
 func (i *Index) Rebuild(rootOps string) error {
+	return i.rebuild(rootOps, false)
+}
+
+// rebuild is Rebuild, plus the redact key when recordRedactKey is true. Only
+// EnsureCurrent passes true, and only right after scrubAndReopen; see Rebuild
+// for why no other caller may.
+func (i *Index) rebuild(rootOps string, recordRedactKey bool) error {
 	if err := i.ApplySchema(); err != nil {
 		return err
 	}
@@ -703,12 +719,14 @@ func (i *Index) Rebuild(rootOps string) error {
 		}
 		// Same transaction as the build key, so the two describe the same
 		// rows or neither is written.
-		if _, err := tx.Exec(
-			`INSERT INTO index_state (key, value) VALUES (?, ?)
-			 ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
-			redactKeyRow, sigs.RedactKey,
-		); err != nil {
-			return fmt.Errorf("index: record redact key: %w", err)
+		if recordRedactKey {
+			if _, err := tx.Exec(
+				`INSERT INTO index_state (key, value) VALUES (?, ?)
+				 ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+				redactKeyRow, sigs.RedactKey,
+			); err != nil {
+				return fmt.Errorf("index: record redact key: %w", err)
+			}
 		}
 		if partitionable {
 			for id, sig := range sigs.PerIssue {

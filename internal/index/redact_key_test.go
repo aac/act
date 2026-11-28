@@ -146,6 +146,50 @@ func TestRedactKey_ChangeRecreatesTheIndexFile(t *testing.T) {
 	}
 }
 
+// TestRedactKey_DirectRebuildDoesNotAdvanceKey: Rebuild rewrites rows inside
+// the existing file, so it must not record the tree's redact key — that
+// would mark a file whose free pages may still hold the text as clean and
+// switch off the scrub. A Rebuild that runs across a redaction leaves the
+// key where it was, and the next EnsureCurrent still recreates the file.
+func TestRedactKey_DirectRebuildDoesNotAdvanceKey(t *testing.T) {
+	dir := t.TempDir()
+	ops := filepath.Join(dir, "ops")
+	seedCreateOp(t, ops, "act-aaaa", "alpha", 1700000000000)
+	idx := openIndexAt(t, dir)
+	if _, err := idx.EnsureCurrent(ops); err != nil {
+		t.Fatalf("prime: %v", err)
+	}
+	if _, err := idx.DB().Exec(`CREATE TABLE scrub_sentinel (x TEXT); INSERT INTO scrub_sentinel VALUES ('PLANTED-4417-9902-7731')`); err != nil {
+		t.Fatalf("create sentinel table: %v", err)
+	}
+
+	scrubSeedRedactRecord(t, ops, "act-aaaa", 1700000001000)
+	if err := idx.Rebuild(ops); err != nil {
+		t.Fatalf("Rebuild: %v", err)
+	}
+	if got := idx.readRedactKey(); got != "" {
+		t.Fatalf("a direct Rebuild advanced redact_key to %q without scrubbing the file", got)
+	}
+	if !scrubHasSentinel(t, idx) {
+		t.Fatal("precondition: Rebuild is expected to update in place; the sentinel is already gone")
+	}
+
+	rebuilt, err := idx.EnsureCurrent(ops)
+	if err != nil {
+		t.Fatalf("EnsureCurrent after the direct Rebuild: %v", err)
+	}
+	if !rebuilt || scrubHasSentinel(t, idx) {
+		t.Fatalf("EnsureCurrent after a direct Rebuild: rebuilt=%v sentinel kept=%v; want the file recreated", rebuilt, scrubHasSentinel(t, idx))
+	}
+	sigs, err := fold.OpsSignatures(ops)
+	if err != nil {
+		t.Fatalf("signatures: %v", err)
+	}
+	if got := idx.readRedactKey(); got != sigs.RedactKey {
+		t.Fatalf("redact_key after the scrub = %q, want %q", got, sigs.RedactKey)
+	}
+}
+
 // TestRedactKey_NoRecordsNeverScrubs: on a tree with no redact record the key
 // is empty on both sides, so ordinary changes refresh the existing file and
 // never delete it.
