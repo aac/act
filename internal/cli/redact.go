@@ -503,20 +503,20 @@ func redactCommit(gops *gitops.ActGitOps, issues []string, perIssue map[string]r
 	return true, nil
 }
 
-// redactRebuildIndex removes index.db and its SQLite sidecars and builds a
-// fresh index from the op files. It stands in for index.ScrubDerived, which
-// removes the whole derived set, until that lands.
+// redactRebuildIndex is step 7: index.ScrubDerived removes index.db, its
+// sidecars and every other derived file (the fold checkpoint, .slow-writes,
+// doctor's scratch and malformed copies), then EnsureCurrent builds a fresh
+// index from the op files and records the redact key, so this checkout's
+// next read does not scrub a second time.
 func redactRebuildIndex(paths config.LayoutPaths) error {
-	for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
-		if err := os.Remove(paths.IndexDB + suffix); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return err
-		}
+	if err := index.ScrubDerived(paths.Root); err != nil {
+		return err
 	}
 	idx, err := index.Open(paths.IndexDB)
 	if err != nil {
 		return err
 	}
-	if err := idx.Rebuild(paths.Ops); err != nil {
+	if _, err := idx.EnsureCurrent(paths.Ops); err != nil {
 		_ = idx.Close()
 		return err
 	}

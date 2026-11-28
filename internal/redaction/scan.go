@@ -19,8 +19,11 @@ import (
 //
 // The plan does not count a hit in one of these as a residual — they are
 // removed after the pass — but Scan, the final verification, reads them
-// like any other file. This list is the same set index.ScrubDerived removes;
-// see the package follow-up note on sharing one list once that exists.
+// like any other file. It is also the set index.ScrubDerived removes: the
+// index package calls IsDerived rather than keeping a second list, so the
+// files the plan skips are exactly the files the scrub deletes. A file
+// added here must also be in the nested repo's exclude list
+// (internal/cli/nested_exclude.go), since none of them is ever committed.
 var derivedPatterns = []string{
 	"index.db",
 	"index.db-wal",
@@ -33,9 +36,9 @@ var derivedPatterns = []string{
 	".slow-writes",
 }
 
-// isDerived reports whether rel (slash-separated, relative to the state
-// root) is one of the derived files.
-func isDerived(rel string) bool {
+// IsDerived reports whether rel (slash-separated, relative to the state
+// root) is one of the derived files. Only a top-level name can be one.
+func IsDerived(rel string) bool {
 	if strings.Contains(rel, "/") {
 		return false
 	}

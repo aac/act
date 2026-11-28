@@ -78,11 +78,30 @@ func OpsSignature(opsRoot string) (string, error) {
 // a directory. A file sitting directly in opsRoot belongs to no issue, so the
 // per-issue map would not account for the whole tree; callers must fall back
 // to a whole-tree rebuild when this is false rather than trust a partial map.
+//
+// RedactKey answers a third question: "has a redaction landed since the
+// index was built?" (docs/redaction-design.md §7). It is "" when the tree
+// holds no `redact` record op, and otherwise a hash, in the same format as
+// Tree, over the sorted relative paths of every file whose name ends
+// "-redact.json". Paths only — no size or mtime — because the question is
+// which records exist, and a checkout that re-checks a record out with a
+// new mtime has received no new redaction. The index stores it beside its
+// build key and, when it differs, deletes its files and rebuilds from
+// scratch rather than updating rows in place: SQLite does not zero what it
+// frees, so a refresh could leave redacted text in the file. Being derived
+// from the op tree on every read, it also covers a redaction pulled in by
+// an outside `git pull`, which no act event announces.
 type Signatures struct {
 	Tree         string
 	PerIssue     map[string]string
 	Decomposable bool
+	RedactKey    string
 }
+
+// redactRecordSuffix ends the file name of every `redact` op — the record
+// `act redact` writes (op.Filename: `<iso>-<hash8>-<op_type>.json`), and
+// the pre-act-8d1d tombstones, which share the op type.
+const redactRecordSuffix = "-redact.json"
 
 // OpsSignatures performs the metadata walk described on OpsSignature once and
 // returns both the whole-tree key and a per-issue key for each issue
@@ -103,7 +122,7 @@ func OpsSignatures(opsRoot string) (Signatures, error) {
 		return Signatures{}, fmt.Errorf("fold: %s: not a directory", opsRoot)
 	}
 
-	var entries []string
+	var entries, redactRecords []string
 	perIssue := map[string][]string{}
 	walkErr := filepath.WalkDir(opsRoot, func(path string, d fs.DirEntry, werr error) error {
 		if werr != nil {
@@ -135,6 +154,9 @@ func OpsSignatures(opsRoot string) (Signatures, error) {
 			"\x00" + strconv.FormatInt(fi.Size(), 10) +
 			"\x00" + strconv.FormatInt(fi.ModTime().UnixNano(), 10)
 		entries = append(entries, entry)
+		if strings.HasSuffix(rel, redactRecordSuffix) {
+			redactRecords = append(redactRecords, rel)
+		}
 		if i := strings.Index(rel, "/"); i > 0 {
 			id := rel[:i]
 			perIssue[id] = append(perIssue[id], entry)
@@ -149,6 +171,9 @@ func OpsSignatures(opsRoot string) (Signatures, error) {
 	}
 
 	out.Tree = hashEntries(entries)
+	if len(redactRecords) > 0 {
+		out.RedactKey = hashEntries(redactRecords)
+	}
 	for id, ents := range perIssue {
 		out.PerIssue[id] = hashEntries(ents)
 	}

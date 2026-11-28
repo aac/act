@@ -13,12 +13,17 @@ package index
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"strings"
 
 	_ "modernc.org/sqlite"
 
 	"github.com/aac/act/internal/fold"
+	"github.com/aac/act/internal/redaction"
 	"github.com/aac/act/internal/version"
 )
 
@@ -69,10 +74,12 @@ CREATE TABLE IF NOT EXISTS issue_meta (
 );
 
 -- index_state holds cache bookkeeping about the index as a whole, as
--- opposed to issue_meta's per-issue rows. Its one key today is
--- ops_build_key: what the .act/ops/ tree looked like when these rows were
--- built, so a read can tell an up-to-date index from a stale one without
--- refolding. See Index.EnsureCurrent.
+-- opposed to issue_meta's per-issue rows. Two keys: ops_build_key, what the
+-- .act/ops/ tree looked like when these rows were built, so a read can tell
+-- an up-to-date index from a stale one without refolding; and redact_key,
+-- which redact record ops the tree held, so a read can tell that a
+-- redaction has landed and that this file must be deleted rather than
+-- updated. See Index.EnsureCurrent.
 CREATE TABLE IF NOT EXISTS index_state (
     key   TEXT PRIMARY KEY,
     value TEXT
@@ -405,6 +412,11 @@ const indexFormatVersion = 2
 // build key described on buildKey.
 const opsBuildKeyRow = "ops_build_key"
 
+// redactKeyRow is the index_state key under which Rebuild records
+// fold.Signatures.RedactKey: which `redact` record ops the tree held when
+// this file was built. See EnsureCurrent.
+const redactKeyRow = "redact_key"
+
 // buildKey is what gets compared to decide whether the rows in index.db can
 // still be trusted: the ops-tree signature, plus the two things about the
 // writing binary that change what a fold renders.
@@ -439,6 +451,83 @@ func (i *Index) readBuildKey() string {
 	return v
 }
 
+// readRedactKey returns the redact key stored by the last Rebuild, or "" when
+// there is none: no redaction had landed, the index predates the row, or the
+// database is fresh. Absent and "" mean the same thing, so a tracker that has
+// never been redacted never scrubs.
+func (i *Index) readRedactKey() string {
+	var v string
+	if err := i.db.QueryRow(
+		`SELECT value FROM index_state WHERE key = ?`, redactKeyRow,
+	).Scan(&v); err != nil {
+		return ""
+	}
+	return v
+}
+
+// ScrubDerived removes, from the state root, every machine-local file
+// derived from the op log that can hold an issue's text or a fingerprint of
+// it (docs/redaction-design.md §7): index.db and its SQLite sidecars, the
+// index.db.malformed-* copies `act doctor --fix-index` keeps, doctor's
+// scratch .doctor-rebuild.db*, the fold checkpoint and its temp file, and
+// .slow-writes. A file that is not there is not an error; one that cannot be
+// removed is, and the next read tries again.
+//
+// Why delete rather than update: index.db stores titles and descriptions and
+// an FTS copy of both, and SQLite does not zero the pages and FTS segments it
+// frees, so rows rewritten after a redaction can leave the old text in the
+// file. "The file is gone" is a property a test can assert.
+//
+// The set is redaction.IsDerived — the predicate the redaction plan uses to
+// skip these files — so the files a redaction does not rewrite and the files
+// it deletes cannot drift apart. Only top-level names are candidates, and a
+// directory is never removed.
+func ScrubDerived(stateRoot string) error {
+	entries, err := os.ReadDir(stateRoot)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("index: scrub derived files: %w", err)
+	}
+	for _, e := range entries {
+		if e.IsDir() || !redaction.IsDerived(e.Name()) {
+			continue
+		}
+		if err := os.Remove(filepath.Join(stateRoot, e.Name())); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("index: scrub derived files: %w", err)
+		}
+	}
+	return nil
+}
+
+// scrubAndReopen is EnsureCurrent's response to a redaction it has not built
+// from: close this handle, delete the index file, its sidecars and every
+// other derived file beside it (ScrubDerived on the directory that holds the
+// index — the state root, since the index lives at .act/index.db), and open
+// a fresh, empty database at the same path. The handle's own file and
+// sidecars are removed by name too, so a handle opened under another name is
+// still recreated rather than updated.
+func (i *Index) scrubAndReopen() error {
+	if err := i.db.Close(); err != nil {
+		return fmt.Errorf("index: close before scrub: %w", err)
+	}
+	for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
+		if err := os.Remove(i.path + suffix); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("index: scrub %s: %w", filepath.Base(i.path+suffix), err)
+		}
+	}
+	if err := ScrubDerived(filepath.Dir(i.path)); err != nil {
+		return err
+	}
+	fresh, err := Open(i.path)
+	if err != nil {
+		return err
+	}
+	i.db = fresh.db
+	return nil
+}
+
 // EnsureCurrent makes the index reflect rootOps, doing the least work the op
 // tree allows. It reports whether any rebuild — full or incremental — ran.
 //
@@ -448,7 +537,17 @@ func (i *Index) readBuildKey() string {
 // rather than to the rows returned — 14-20s on a 4,300-op store, past the
 // point where callers with a timeout gave up on it (act-43d11f).
 //
-// There are three outcomes, in the order they are tried:
+// Before anything else it compares the stored redact key with the op tree's
+// (fold.Signatures.RedactKey). When they differ, a redaction has landed since
+// this file was built — by this checkout's `act redact`, a sync, or an
+// outside `git pull` — and the file may still hold the text it removed. So
+// the handle is closed, the index and every other derived file are deleted
+// (ScrubDerived), and a fresh database is built from scratch; the handle then
+// refers to the new file (docs/redaction-design.md §7). The key lives in the
+// database it describes, so a reader racing the scrub on the old, unlinked
+// file simply rebuilds again on its next open.
+//
+// Otherwise there are three outcomes, in the order they are tried:
 //
 //   - Nothing changed: the whole-tree key matches what the rows were built
 //     from, and the metadata walk is the entire cost (act-43d11f).
@@ -471,6 +570,18 @@ func (i *Index) readBuildKey() string {
 // in the stored key, so the next read sees a mismatch and refolds that issue
 // again. The race costs redundant work; it cannot skip needed work.
 func (i *Index) EnsureCurrent(rootOps string) (rebuilt bool, err error) {
+	// Signatures before anything else, as in Rebuild: see the ordering note
+	// above.
+	sigs, sigErr := fold.OpsSignatures(rootOps)
+	if sigErr == nil && i.readRedactKey() != sigs.RedactKey {
+		if err := i.scrubAndReopen(); err != nil {
+			return false, err
+		}
+		if err := i.Rebuild(rootOps); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
 	if err := i.ApplySchema(); err != nil {
 		return false, err
 	}
@@ -478,7 +589,7 @@ func (i *Index) EnsureCurrent(rootOps string) (rebuilt bool, err error) {
 	if stored != "" {
 		// Signatures we could not compute are not evidence about the index —
 		// fall through to the full rebuild rather than guess.
-		if sigs, sigErr := fold.OpsSignatures(rootOps); sigErr == nil {
+		if sigErr == nil {
 			if buildKey(sigs.Tree) == stored {
 				return false, nil
 			}
@@ -505,8 +616,12 @@ func (i *Index) EnsureCurrent(rootOps string) (rebuilt bool, err error) {
 
 // Rebuild drops every row from the index and re-populates it from a fresh
 // fold of rootOps, and records the signatures the reuse checks in
-// EnsureCurrent compare against — the whole-tree build key, and the per-issue
-// key for every issue directory.
+// EnsureCurrent compare against — the whole-tree build key, the redact key,
+// and the per-issue key for every issue directory.
+//
+// Rebuild rewrites rows inside the existing file; it does not scrub. Freed
+// pages are removed only by EnsureCurrent's redact-key check or by calling
+// ScrubDerived first.
 //
 // The rebuild runs in a single transaction. On any error the transaction is
 // rolled back and the database is left untouched — including the signatures,
@@ -586,6 +701,15 @@ func (i *Index) Rebuild(rootOps string) error {
 		); err != nil {
 			return fmt.Errorf("index: record build key: %w", err)
 		}
+		// Same transaction as the build key, so the two describe the same
+		// rows or neither is written.
+		if _, err := tx.Exec(
+			`INSERT INTO index_state (key, value) VALUES (?, ?)
+			 ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+			redactKeyRow, sigs.RedactKey,
+		); err != nil {
+			return fmt.Errorf("index: record redact key: %w", err)
+		}
 		if partitionable {
 			for id, sig := range sigs.PerIssue {
 				if err := putIssueSigTx(tx, id, sig); err != nil {
@@ -596,7 +720,7 @@ func (i *Index) Rebuild(rootOps string) error {
 	} else {
 		// No usable key: make sure a previous one cannot outlive the rows
 		// it described.
-		if _, err := tx.Exec(`DELETE FROM index_state WHERE key = ?`, opsBuildKeyRow); err != nil {
+		if _, err := tx.Exec(`DELETE FROM index_state WHERE key IN (?, ?)`, opsBuildKeyRow, redactKeyRow); err != nil {
 			return fmt.Errorf("index: clear build key: %w", err)
 		}
 	}

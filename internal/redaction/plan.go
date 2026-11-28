@@ -214,7 +214,7 @@ func NewPlan(stateRoot string, patterns []string, own map[string]bool) (*Plan, e
 	residual := map[string]bool{}
 
 	err := walkFiles(stateRoot, func(rel, abs string) error {
-		if isDerived(rel) {
+		if IsDerived(rel) {
 			return nil
 		}
 		top, _, _ := strings.Cut(rel, "/")
