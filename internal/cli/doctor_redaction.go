@@ -260,15 +260,26 @@ func fixRedactionLeftovers(paths config.LayoutPaths, rels []string) (PublishResu
 	defer release()
 
 	gops := gitops.NewActGitOps(paths.Root)
-	listed, err := gops.RunGit(append([]string{"ls-files", "--"}, rels...)...)
+	// Every path reaches git as a literal pathspec: a leftover's name is
+	// whatever file sits in the tree, and a `*`, `?`, `[` or leading `:` in
+	// it would otherwise match — and remove or commit — other tracked files.
+	listed, err := gops.RunGit(append([]string{"ls-files", "-z", "--"}, literalPathspecs(rels)...)...)
 	if err != nil {
 		return PublishResult{}, fmt.Errorf("list tracked files: %w", err)
 	}
+	asked := make(map[string]bool, len(rels))
+	for _, rel := range rels {
+		asked[rel] = true
+	}
 	var tracked []string
-	for _, line := range strings.Split(listed, "\n") {
-		if line = strings.TrimSpace(line); line != "" {
-			tracked = append(tracked, line)
+	for _, p := range strings.Split(listed, "\x00") {
+		if p == "" {
+			continue
 		}
+		if !asked[p] {
+			return PublishResult{}, fmt.Errorf("git listed %q, which is not one of the files to remove; nothing was changed", p)
+		}
+		tracked = append(tracked, p)
 	}
 	for _, rel := range rels {
 		if err := os.Remove(filepath.Join(paths.Root, filepath.FromSlash(rel))); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -278,14 +289,24 @@ func fixRedactionLeftovers(paths config.LayoutPaths, rels []string) (PublishResu
 	if len(tracked) == 0 {
 		return PublishResult{}, nil
 	}
-	if _, err := gops.RunGit(append([]string{"rm", "-q", "--cached", "--ignore-unmatch", "--"}, tracked...)...); err != nil {
+	if _, err := gops.RunGit(append([]string{"rm", "-q", "--cached", "--ignore-unmatch", "--"}, literalPathspecs(tracked)...)...); err != nil {
 		return PublishResult{}, fmt.Errorf("stage removal: %w", err)
 	}
 	subject := fmt.Sprintf(redactionLeftoverFixSubject, len(tracked))
-	if _, err := gops.RunGit(append([]string{"commit", "-q", "-m", subject, "--no-verify", "--"}, tracked...)...); err != nil {
+	if _, err := gops.RunGit(append([]string{"commit", "-q", "-m", subject, "--no-verify", "--"}, literalPathspecs(tracked)...)...); err != nil {
 		return PublishResult{}, fmt.Errorf("commit: %w", err)
 	}
 	return PublishCommittedOp(gops, "redact", "", io.Discard), nil
+}
+
+// literalPathspecs prefixes each path with git's `:(literal)` magic, so git
+// matches it as that exact path and never as a glob or another magic form.
+func literalPathspecs(rels []string) []string {
+	out := make([]string, len(rels))
+	for i, rel := range rels {
+		out[i] = ":(literal)" + rel
+	}
+	return out
 }
 
 // redactionRel renders p relative to .act/, slash-separated.

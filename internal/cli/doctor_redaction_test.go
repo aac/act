@@ -253,6 +253,61 @@ func TestDoctor_RedactionCheck_NeverRedactedTrackerIsSilent(t *testing.T) {
 	}
 }
 
+// TestDoctor_RedactionLeftover_FixTakesPathsLiterally: a leftover whose file
+// name holds a glob character (`x*.json`) is removed by --fix without git
+// matching a tracked sibling the glob would cover (`xsibling.json`): the
+// sibling stays tracked and unchanged.
+func TestDoctor_RedactionLeftover_FixTakesPathsLiterally(t *testing.T) {
+	root, id, origRel, origBody := docRedSite(t)
+	paths := config.Layout(root)
+	month := filepath.Dir(origRel)
+
+	records, _ := filepath.Glob(filepath.Join(paths.Ops, id, "*", "*-redact.json"))
+	if len(records) != 1 {
+		t.Fatalf("redact records = %v, want one", records)
+	}
+	sibBody, err := os.ReadFile(records[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	globRel := filepath.ToSlash(filepath.Join(month, "x*.json"))
+	sibRel := filepath.ToSlash(filepath.Join(month, "xsibling.json"))
+	docRedWrite(t, filepath.Join(paths.Root, filepath.FromSlash(globRel)), origBody)
+	docRedWrite(t, filepath.Join(paths.Root, filepath.FromSlash(sibRel)), sibBody)
+	mustGit(t, paths.Root, "add", "--", ":(literal)"+globRel, ":(literal)"+sibRel)
+	mustGit(t, paths.Root, "commit", "-q", "--no-verify", "-m", "plant")
+
+	// Path proof: as an ordinary pathspec the leftover's name covers both.
+	if got := mustGitOutput(t, paths.Root, "ls-files", "--", globRel); !strings.Contains(got, sibRel) {
+		t.Fatalf("premise: pathspec %q does not match %s: %q", globRel, sibRel, got)
+	}
+
+	fs, code := docRedDoctor(t, root, false)
+	if code != 1 || len(fs) != 1 || !strings.Contains(fs[0].Message, globRel) || strings.Contains(fs[0].Message, sibRel) {
+		t.Fatalf("before --fix: exit %d findings %+v, want one leftover naming only %s", code, fs, globRel)
+	}
+	fs, code = docRedDoctor(t, root, true)
+	if code != 0 || len(fs) != 1 || !strings.Contains(fs[0].Message, "removed 1 superseded op file(s)") {
+		t.Fatalf("--fix: exit %d findings %+v, want exit 0 and 'removed 1 superseded op file(s)'", code, fs)
+	}
+	if _, err := os.Stat(filepath.Join(paths.Root, filepath.FromSlash(globRel))); !os.IsNotExist(err) {
+		t.Errorf("%s still on disk after --fix (stat err %v)", globRel, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(paths.Root, filepath.FromSlash(sibRel))); err != nil || string(got) != string(sibBody) {
+		t.Errorf("sibling %s changed or gone after --fix (err %v)", sibRel, err)
+	}
+	tree := mustGitOutput(t, paths.Root, "ls-tree", "-r", "--name-only", "HEAD")
+	if !strings.Contains(tree, sibRel) {
+		t.Errorf("sibling %s no longer tracked at HEAD after --fix:\n%s", sibRel, tree)
+	}
+	if strings.Contains(tree, globRel) {
+		t.Errorf("%s still tracked at HEAD after --fix", globRel)
+	}
+	if st := mustGitOutput(t, paths.Root, "status", "--porcelain", "--", "ops"); st != "" {
+		t.Errorf("ops/ not clean after --fix:\n%s", st)
+	}
+}
+
 // TestDocClaim_Redaction_SkippedWhenFoldFails: the check needs the op files
 // to parse, so on a store whose fold fails `--check redaction` reports the
 // fold failure alone, and the check is not among those that still run.
