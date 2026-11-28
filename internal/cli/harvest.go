@@ -25,7 +25,9 @@
 //   - identical bytes  → skipped, reason `already_present`
 //   - divergent bytes  → error envelope `op_filename_collision` (this
 //     is a corruption signal; we do NOT silently overwrite).
-//     When the host does not have the filename: marked for harvest.
+//     When the host does not have the filename: marked for harvest,
+//     unless a redaction replaced it (skipped, reason
+//     `superseded_by_redaction`; see harvest_redaction.go).
 //   - --dry-run: emit the JSON envelope with the harvested/skipped lists
 //     populated and exit; no files copied, no commit made.
 //   - Otherwise: copy each harvest candidate into the host's
@@ -175,7 +177,9 @@ type HarvestResult struct {
 }
 
 // SkippedOp is one entry in HarvestResult.SkippedOps. Reason is a stable
-// slug (today only `already_present`; future reasons append).
+// slug: `already_present` (this repo has the same file) or
+// `superseded_by_redaction` (SkipReasonSupersededByRedaction); future
+// reasons append.
 type SkippedOp struct {
 	Path   string `json:"path"`
 	Reason string `json:"reason"`
@@ -342,6 +346,7 @@ func RunHarvest(opts HarvestOptions) (any, int) {
 	hostOps := filepath.Join(hostAct, "ops")
 	harvested := []string{}
 	skipped := []SkippedOp{}
+	guard := newRedactionGuard()
 
 	for _, rel := range candidates {
 		srcPath := filepath.Join(workerOps, rel)
@@ -349,6 +354,17 @@ func RunHarvest(opts HarvestOptions) (any, int) {
 		dstInfo, statErr := os.Stat(dstPath)
 		if statErr != nil {
 			if os.IsNotExist(statErr) {
+				superseded, gerr := guard.supersededByRedaction(srcPath, filepath.Dir(dstPath))
+				if gerr != nil {
+					return map[string]any{
+						"error":   ErrOpsReadFailed,
+						"message": fmt.Sprintf(cmd+": compare %s with this repo's op files: %v", srcPath, gerr),
+					}, 1
+				}
+				if superseded {
+					skipped = append(skipped, SkippedOp{Path: rel, Reason: SkipReasonSupersededByRedaction})
+					continue
+				}
 				harvested = append(harvested, rel)
 				continue
 			}

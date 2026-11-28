@@ -28,8 +28,8 @@ type DoctorOptions struct {
 	// Check restricts the run to a single named check; empty runs all
 	// every check in spec order.
 	Check string
-	// Fix enables auto-remediation for the two index checks and for
-	// nested-exclude.
+	// Fix enables auto-remediation for the two index checks, for
+	// nested-exclude, and for redaction's redaction-leftover finding.
 	Fix bool
 	// AsJSON toggles the JSON output envelope.
 	AsJSON bool
@@ -109,6 +109,11 @@ var allChecks = []string{
 	// act-1d3110: act's own working files (.write.lock, .slow-writes, ...)
 	// listed in the nested repo's info/exclude. Honours --fix.
 	CheckNestedExclude,
+	// act-292a5a (docs/redaction-design.md §6.4): op files a redaction
+	// replaced that are back on disk, and two redactions of one op.
+	// Fold-dependent; honours --fix for redaction-leftover. Before
+	// phase2-reconciliation so a --fix publish is what that check sees.
+	CheckRedaction,
 	// Phase 2 ticket 9 (act-aa4f19): cases (a'), (c'), (f), (g), (h)
 	// share one walk (single git-config read + nested-repo stat) and
 	// surface under the umbrella name `phase2-reconciliation`. The
@@ -251,6 +256,8 @@ func RunDoctor(repoRoot string, opts DoctorOptions) (output any, exitCode int) {
 			findings = append(findings, checkGitignoreEffective(repoRoot)...)
 		case CheckNestedExclude:
 			findings = append(findings, checkNestedExclude(paths.Root, opts.Fix)...)
+		case CheckRedaction:
+			findings = append(findings, checkRedaction(paths, opts.Fix)...)
 		case "phase2-reconciliation":
 			p2Findings, p2Status, p2Exit := checkPhase2Reconciliation(repoRoot, opts.NoFetch)
 			findings = append(findings, p2Findings...)
@@ -302,7 +309,7 @@ func foldNeeded(run []string) bool {
 	for _, n := range run {
 		switch n {
 		case "orphan-close", "orphan-ops", "dangling-deps", "cycle",
-			CheckStatusVsOplog, CheckFoldError:
+			CheckStatusVsOplog, CheckRedaction, CheckFoldError:
 			return true
 		}
 	}
