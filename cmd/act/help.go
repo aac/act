@@ -262,8 +262,11 @@ EXPORTING STATE FROM A DIRECTORY
     harvested_ops      list of op file paths (relative to .act/ops/) that
                        were newly copied into this repo this run. On
                        --dry-run, the set that WOULD be copied.
-    skipped_ops        list of {path, reason} entries for source ops this
-                       repo already had (reason: already_present).
+    skipped_ops        list of {path, reason} entries for source ops not
+                       copied: reason already_present when this repo
+                       already has the file, superseded_by_redaction when
+                       an 'act redact' here replaced it (copying it back
+                       would put the removed text on disk again).
     fold_diff_summary  {issues_indexed, ops_added} counts captured from
                        the index rebuild after the export commit. Zero
                        on --dry-run and on zero-op no-ops.
@@ -702,6 +705,14 @@ DOCTOR
   what doctor greps for; including the trailer in work-commit
   messages is what makes this check work.
 
+  The 'redaction' check reports an op file that 'act redact' replaced
+  and that is back on disk, or set aside under .act/.failed-ops/ or
+  .act/.collisions/, as redaction-leftover, which 'act doctor --fix'
+  deletes, committing and publishing the removal. It reports two
+  redactions that rewrote the same op independently as
+  redaction-conflict, which --fix leaves alone: re-run each
+  'act redact' with its patterns file.
+
   A STATUS THE OP LOG DOES NOT SUPPORT
   The 'status-vs-oplog' check compares, for every issue, the status
   the index answers with against the status the op log supports —
@@ -1018,9 +1029,7 @@ AN OP WHOSE COMMIT FAILED IS INVISIBLE
   precisely because nothing was recorded.
 `
 
-// helpRedact is `act help redact` (docs/redaction-design.md §9). One
-// sentence of the design's OTHER MACHINES paragraph waits for the code that
-// makes it true: that 'act doctor' reports a returning old file.
+// helpRedact is `act help redact` (docs/redaction-design.md §9).
 const helpRedact = `act — redact
 
 WHAT IT DOES
@@ -1069,6 +1078,8 @@ OTHER MACHINES
   rebuilds its index on its next read; until then it still holds and
   shows the old text. Run the same command on any checkout that had
   unpublished work.
+  'act doctor' reports an old file that reappears (redaction-leftover;
+  'act doctor --fix' removes it).
 
   Exit 6 (redact_unconfirmed): this checkout is redacted but the push
   did not reach origin, so origin and every other checkout still hold

@@ -252,3 +252,17 @@ func TestDoctor_RedactionCheck_NeverRedactedTrackerIsSilent(t *testing.T) {
 		t.Errorf("exit %d findings %+v, want 0 and none", code, fs)
 	}
 }
+
+// TestDocClaim_Redaction_SkippedWhenFoldFails: the check needs the op files
+// to parse, so on a store whose fold fails `--check redaction` reports the
+// fold failure alone, and the check is not among those that still run.
+func TestDocClaim_Redaction_SkippedWhenFoldFails(t *testing.T) {
+	root, _ := folderrSeedStore(t)
+	res, code := folderrRun(t, root, DoctorOptions{Check: CheckRedaction})
+	if code != 1 || len(res.Findings) != 1 || res.Findings[0].Check != CheckFoldError {
+		t.Errorf("--check redaction on a failed fold: exit %d findings %+v, want exit 1 and one fold-error finding", code, res.Findings)
+	}
+	if runsAfterFoldError(CheckRedaction) {
+		t.Errorf("redaction is listed as running after a fold failure")
+	}
+}

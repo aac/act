@@ -140,7 +140,7 @@ func TestDocClaim_Doctor_NestedExclude(t *testing.T) {
 
 	// The flag help names the check among those --fix drives.
 	_, helpErr, _ := runActIn(t, host, "doctor", "-h")
-	if !strings.Contains(helpErr, "auto-remediate index-divergence/index-schema/nested-exclude findings") {
+	if !strings.Contains(helpErr, "auto-remediate index-divergence/index-schema/nested-exclude/redaction-leftover findings") {
 		t.Errorf("`act doctor -h` does not carry the --fix help string; stderr:\n%s", helpErr)
 	}
 }

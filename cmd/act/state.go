@@ -177,7 +177,9 @@ caller's responsibility. Directory-scoped: act does not care what <dir> is for.
   {
     "harvested_ops":    [...],   // JSON array of op-path strings relative to .act/ops/
                                  // that were newly copied this run (or would be, on --dry-run)
-    "skipped_ops":      [...],   // [{path, reason}] for source ops already present
+    "skipped_ops":      [...],   // [{path, reason}] for source ops not copied: reason
+                                 // already_present (already here) or superseded_by_redaction
+                                 // (an 'act redact' here replaced it)
     "fold_diff_summary": {...},  // {issues_indexed, ops_added} from the index rebuild
     "dry_run":          false
   }

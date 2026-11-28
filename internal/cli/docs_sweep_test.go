@@ -3290,14 +3290,93 @@ var docClaimRegistry = []docClaim{
 	{
 		name:         "spec-doctor-fix-flag-drives-nested-exclude",
 		docFile:      "docs/spec.md",
-		claimPattern: "Drives `index-divergence`, `index-schema` and `nested-exclude` only.",
+		claimPattern: "Drives `index-divergence`, `index-schema`, `nested-exclude` and `redaction` only.",
 		testName:     "TestDocClaim_Doctor_NestedExclude",
 	},
 	{
 		name:         "doctor-fix-flag-help-names-nested-exclude",
 		docFile:      "cmd/act/doctor.go",
-		claimPattern: "auto-remediate index-divergence/index-schema/nested-exclude findings",
+		claimPattern: "auto-remediate index-divergence/index-schema/nested-exclude/redaction-leftover findings",
 		testName:     "TestDocClaim_Doctor_NestedExclude",
+	},
+	// redaction-doctor-* (act-292a5a, docs/redaction-design.md §6.2, §6.4,
+	// §10 U5): the `redaction` doctor check and the `act state export`
+	// guard. Drift shape: doctor stops reporting an op file a redaction
+	// replaced, --fix stops removing or publishing it, or export copies the
+	// old file back. Asserted against the real binary in
+	// cmd/act/redaction_doctor_docclaim_test.go, and in
+	// internal/cli/doctor_redaction_test.go for the fold-error registration.
+	{
+		name:         "redaction-doctor-spec-leftover",
+		docFile:      "docs/spec.md",
+		claimPattern: "`redaction-leftover`: an op file a redaction replaced is present under `ops/`",
+		testName:     "TestDocClaim_Redaction_DoctorReportsAndFixRemovesLeftover",
+	},
+	{
+		name:         "redaction-doctor-spec-leftover-fix",
+		docFile:      "docs/spec.md",
+		claimPattern: "subject `act-redact: removed <N> superseded op file(s)`, and publishes it like a write",
+		testName:     "TestDocClaim_Redaction_DoctorReportsAndFixRemovesLeftover",
+	},
+	{
+		name:         "redaction-doctor-spec-fix-flag",
+		docFile:      "docs/spec.md",
+		claimPattern: "Drives `index-divergence`, `index-schema`, `nested-exclude` and `redaction` only.",
+		testName:     "TestDocClaim_Redaction_DoctorReportsAndFixRemovesLeftover",
+	},
+	{
+		name:         "redaction-doctor-flag-help",
+		docFile:      "cmd/act/doctor.go",
+		claimPattern: "nested-exclude/redaction-leftover findings",
+		testName:     "TestDocClaim_Redaction_DoctorReportsAndFixRemovesLeftover",
+	},
+	{
+		name:         "redaction-doctor-help-redact-sentence",
+		docFile:      "cmd/act/help.go",
+		claimPattern: "'act doctor' reports an old file that reappears (redaction-leftover;",
+		testName:     "TestDocClaim_Redaction_DoctorReportsAndFixRemovesLeftover",
+	},
+	{
+		name:         "redaction-doctor-help-ops-model-leftover",
+		docFile:      "cmd/act/help.go",
+		claimPattern: ".act/.collisions/, as redaction-leftover, which 'act doctor --fix'",
+		testName:     "TestDocClaim_Redaction_DoctorReportsAndFixRemovesLeftover",
+	},
+	{
+		name:         "redaction-doctor-spec-conflict",
+		docFile:      "docs/spec.md",
+		claimPattern: "`redaction-conflict`: one op is stored as two or more different bodies at the same non-zero generation",
+		testName:     "TestDocClaim_Redaction_DoctorReportsConflict",
+	},
+	{
+		name:         "redaction-doctor-spec-conflict-no-fix",
+		docFile:      "docs/spec.md",
+		claimPattern: "Nothing for `redaction-conflict`: both bodies stay and the finding still exits 1.",
+		testName:     "TestDocClaim_Redaction_DoctorReportsConflict",
+	},
+	{
+		name:         "redaction-doctor-help-ops-model-conflict",
+		docFile:      "cmd/act/help.go",
+		claimPattern: "redaction-conflict, which --fix leaves alone: re-run each",
+		testName:     "TestDocClaim_Redaction_DoctorReportsConflict",
+	},
+	{
+		name:         "redaction-doctor-spec-needs-fold",
+		docFile:      "docs/spec.md",
+		claimPattern: "`cycle`, `status-vs-oplog`, `redaction`) and the fold fails",
+		testName:     "TestDocClaim_Redaction_SkippedWhenFoldFails",
+	},
+	{
+		name:         "redaction-harvest-help-skip-reason",
+		docFile:      "cmd/act/help.go",
+		claimPattern: "already has the file, superseded_by_redaction when",
+		testName:     "TestDocClaim_Redact_HarvestSkipsSupersededFiles",
+	},
+	{
+		name:         "redaction-state-export-help-skip-reason",
+		docFile:      "cmd/act/state.go",
+		claimPattern: "already_present (already here) or superseded_by_redaction",
+		testName:     "TestDocClaim_Redact_HarvestSkipsSupersededFiles",
 	},
 	// act-f7a994: sixth stale pass over docs/spec.md. The universal exit
 	// list gave 4 one meaning; `--check` was called repeatable; four doctor

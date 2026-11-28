@@ -22,6 +22,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (exit 3); a push that does not land is exit 6 `redact_unconfirmed`. The
   nested repo's git history is not rewritten. See `act help redact` and
   `docs/redaction-design.md`.
+- **`act doctor` reports op files a redaction replaced (act-292a5a).** The new
+  `redaction` check reports an old op file that is back on disk, or a
+  pre-redaction copy under `.act/.failed-ops/` or `.act/.collisions/`, as
+  `redaction-leftover` (`act doctor --fix` deletes it and commits and publishes
+  the removal), and two redactions that re-issued one op independently as
+  `redaction-conflict`. `act state export` no longer copies such an old file
+  back from a copy made before the redaction: it is listed under `skipped_ops`
+  with reason `superseded_by_redaction`.
 - **`act update` reaches all six spec-updatable fields (act-3e21b8, act-3e2986).**
   The spec's fold table lists `title`, `description`, `priority`, `type`,
   `assignee`, `parent` as LWW-per-field updatable and the fold implements all
