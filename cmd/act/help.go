@@ -1018,10 +1018,9 @@ AN OP WHOSE COMMIT FAILED IS INVISIBLE
   precisely because nothing was recorded.
 `
 
-// helpRedact is `act help redact` (docs/redaction-design.md §9). Two
-// sentences of the design's OTHER MACHINES paragraph wait for the code that
-// makes them true: that another checkout rebuilds its index on its next
-// read, and that 'act doctor' reports a returning old file.
+// helpRedact is `act help redact` (docs/redaction-design.md §9). One
+// sentence of the design's OTHER MACHINES paragraph waits for the code that
+// makes it true: that 'act doctor' reports a returning old file.
 const helpRedact = `act — redact
 
 WHAT IT DOES
@@ -1066,9 +1065,10 @@ WHAT IT REWRITES
 OTHER MACHINES
   The rewrite is one commit, pushed like any write; origin must be
   reachable or nothing is changed (exit 3). Another checkout drops the
-  old files and receives the rewritten ones on its next sync; until
-  then it still holds and shows the old text. Run the same command on
-  any checkout that had unpublished work.
+  old files and receives the rewritten ones on its next sync, and
+  rebuilds its index on its next read; until then it still holds and
+  shows the old text. Run the same command on any checkout that had
+  unpublished work.
 
   Exit 6 (redact_unconfirmed): this checkout is redacted but the push
   did not reach origin, so origin and every other checkout still hold

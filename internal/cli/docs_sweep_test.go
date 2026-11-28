@@ -2152,6 +2152,36 @@ var docClaimRegistry = []docClaim{
 		claimPattern: "command that replaces files: it writes each affected op again under a",
 		testName:     "TestDocClaim_Redact_HelpSaysHistoryIsNotRewritten",
 	},
+	// redact-*-second-checkout (act-d34152, docs/redaction-design.md U4): a
+	// checkout that pulls a redaction deletes and rebuilds its index on its
+	// next read and then holds no copy of the string. Drift shape: the read
+	// updates the old file in place (freed pages keep the text), or only a
+	// write-path event triggers the rebuild. Asserted in
+	// cmd/act/redact_scrub_docclaim_test.go with a plain `git pull`.
+	{
+		name:         "redact-help-other-checkout-rebuilds-index",
+		docFile:      "cmd/act/help.go",
+		claimPattern: "rebuilds its index on its next read",
+		testName:     "TestDocClaim_Redact_SecondCheckoutConverges",
+	},
+	{
+		name:         "redact-spec-other-checkouts",
+		docFile:      "docs/spec.md",
+		claimPattern: "deletes its index and the same derived files, and rebuilds from scratch.",
+		testName:     "TestDocClaim_Redact_SecondCheckoutConverges",
+	},
+	{
+		name:         "redact-spec-index-state-redact-key",
+		docFile:      "docs/spec.md",
+		claimPattern: "the reader does not update the file: it closes it, deletes `.act/index.db`",
+		testName:     "TestDocClaim_Redact_SecondCheckoutConverges",
+	},
+	{
+		name:         "redact-spec-malformed-copies-removed",
+		docFile:      "docs/spec.md",
+		claimPattern: "also removes the kept `index.db.malformed-*` copies",
+		testName:     "TestDocClaim_Redact_SecondCheckoutConverges",
+	},
 	// branch-flag-* (act-5d6a): the --branch <ref> universal write flag
 	// pins both the auto-commit and the publish to a named branch in the
 	// nested .act/ repo, decoupling them from HEAD / tracking config.
